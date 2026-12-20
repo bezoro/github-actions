@@ -15,7 +15,7 @@ runs:
         set -euo pipefail
         git lfs install --local --skip-repo
         manifest=$(mktemp "$RUNNER_TEMP/lfs.XXXXXXXX")
-        git lfs ls-files -l -I "$INCLUDE" -X "" HEAD | cut -c1-64 | LC_ALL=C sort -u > "$manifest"
+        python3 "$GITHUB_ACTION_PATH/worktree.py" scan "$manifest"
         if [[ -s "$manifest" ]]; then
           echo "path=$manifest" >> "$GITHUB_OUTPUT"
           echo "key=$(sha256sum "$manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -43,10 +43,8 @@ runs:
         GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
           GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" GIT_CONFIG_KEY_1=lfs.url \
           GIT_CONFIG_VALUE_1="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git/info/lfs" \
-          git lfs fetch -I "$INCLUDE" -X "" origin HEAD
+          python3 "$GITHUB_ACTION_PATH/worktree.py" checkout "$MANIFEST"
         python3 "$GITHUB_ACTION_PATH/objects.py" "$MANIFEST" --verify
-        IFS=',' read -ra patterns <<< "$INCLUDE"
-        git lfs checkout -- "${patterns[@]}"
     - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
       if: steps.manifest.outputs.key != '' && steps.cache.outputs.cache-hit != 'true'
       with:
