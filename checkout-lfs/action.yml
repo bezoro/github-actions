@@ -1,0 +1,54 @@
+name: Checkout LFS objects
+description: Restore and verify GitHub LFS content after a pointer-only checkout
+inputs:
+  include:
+    description: Comma-separated Git LFS include patterns matching the checkout
+    default: ''
+runs:
+  using: composite
+  steps:
+    - id: manifest
+      shell: bash
+      env:
+        INCLUDE: ${{ inputs.include }}
+      run: |
+        set -euo pipefail
+        git lfs install --local --skip-repo
+        manifest=$(mktemp "$RUNNER_TEMP/lfs.XXXXXXXX")
+        git lfs ls-files -l -I "$INCLUDE" -X "" HEAD | cut -c1-64 | LC_ALL=C sort -u > "$manifest"
+        if [[ -s "$manifest" ]]; then
+          echo "path=$manifest" >> "$GITHUB_OUTPUT"
+          echo "key=$(sha256sum "$manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+      id: cache
+      if: steps.manifest.outputs.key != ''
+      with:
+        path: .git/lfs/objects
+        key: lfs-v1-${{ steps.manifest.outputs.key }}
+        restore-keys: lfs-v1-
+    - name: Validate restored objects and fetch missing content
+      if: steps.manifest.outputs.key != ''
+      shell: bash
+      env:
+        MANIFEST: ${{ steps.manifest.outputs.path }}
+        INCLUDE: ${{ inputs.include }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/objects.py" "$MANIFEST"
+        auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+        echo "::add-mask::$auth"
+        unset GH_TOKEN
+        GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" GIT_CONFIG_KEY_1=lfs.url \
+          GIT_CONFIG_VALUE_1="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git/info/lfs" \
+          git lfs fetch -I "$INCLUDE" -X "" origin HEAD
+        python3 "$GITHUB_ACTION_PATH/objects.py" "$MANIFEST" --verify
+        IFS=',' read -ra patterns <<< "$INCLUDE"
+        git lfs checkout -- "${patterns[@]}"
+    - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+      if: steps.manifest.outputs.key != '' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: .git/lfs/objects
+        key: lfs-v1-${{ steps.manifest.outputs.key }}
